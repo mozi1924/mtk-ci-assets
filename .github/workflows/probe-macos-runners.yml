@@ -1,0 +1,52 @@
+name: Probe macOS Runners
+
+on:
+  workflow_dispatch:
+
+jobs:
+  probe:
+    name: Probe (${{ matrix.runner }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix:
+        runner:
+          - macos-15
+          - macos-15-intel
+          - macos-26
+          - macos-26-intel
+          - xcode-27
+    steps:
+      - name: System & Toolchain Info
+        run: |
+          echo "=== OS & Hardware ==="
+          sw_vers
+          uname -a
+          sysctl -n machdep.cpu.brand_string hw.ncpu hw.memsize || true
+          echo "=== SDK & Compilers ==="
+          xcrun --show-sdk-version
+          clang --version | head -n 2
+          python3 --version
+          rustc --version || true
+          rustup --version || true
+      - name: Test dual-arch macOS Rust cross-compile
+        run: |
+          set -euo pipefail
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          mkdir -p /tmp/probe_rs/src
+          cat > /tmp/probe_rs/Cargo.toml <<'EOF'
+          [package]
+          name = "probe_rs"
+          version = "0.1.0"
+          edition = "2021"
+          [lib]
+          crate-type = ["cdylib"]
+          EOF
+          echo 'pub extern "C" fn probe_ok() -> i32 { 42 }' > /tmp/probe_rs/src/lib.rs
+          export MACOSX_DEPLOYMENT_TARGET=11.0
+          export RUSTFLAGS="-C link-arg=-undefined -C link-arg=dynamic_lookup"
+          for T in aarch64-apple-darwin x86_64-apple-darwin; do
+            cargo build --manifest-path /tmp/probe_rs/Cargo.toml --release --target "$T"
+            file "/tmp/probe_rs/target/$T/release/libprobe_rs.dylib"
+          done
