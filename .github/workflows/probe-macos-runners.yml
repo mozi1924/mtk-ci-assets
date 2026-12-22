@@ -4,49 +4,46 @@ on:
   workflow_dispatch:
 
 jobs:
-  probe:
-    name: Probe (${{ matrix.runner }})
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 8
-    strategy:
-      fail-fast: false
-      matrix:
-        runner:
-          - macos-15
-          - macos-15-intel
-          - macos-26
-          - macos-26-intel
-          - xcode-27
+  probe-windows:
+    name: Probe (windows-latest linker)
+    runs-on: windows-latest
+    timeout-minutes: 5
     steps:
-      - name: System & Toolchain Info
+      - name: Check lld-link & Defender
         run: |
-          echo "=== OS & Hardware ==="
-          sw_vers
-          uname -a
-          sysctl -n machdep.cpu.brand_string hw.ncpu hw.memsize || true
-          echo "=== SDK & Compilers ==="
-          xcrun --show-sdk-version
-          clang --version | head -n 2
-          python3 --version
-          rustc --version || true
-          rustup --version || true
-      - name: Test dual-arch macOS Rust cross-compile
+          Write-Host "=== lld-link ==="
+          Get-Command lld-link -ErrorAction SilentlyContinue | Format-List
+          if (Test-Path "C:\Program Files\LLVM\bin\lld-link.exe") {
+            Write-Host "Found LLVM lld-link.exe"
+          }
+          Write-Host "=== Defender ==="
+          try {
+            Get-MpComputerStatus | Select-Object RealTimeProtectionEnabled, AntivirusEnabled
+            Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, $env:RUNNER_TEMP
+            Write-Host "Add-MpPreference succeeded"
+          } catch {
+            Write-Host "Defender check/exclusion failed: $_"
+          }
+      - name: Test Rust test + cdylib with lld-link
+        env:
+          CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER: lld-link
+          CARGO_PROFILE_DEV_DEBUG: "0"
         run: |
-          set -euo pipefail
-          rustup target add aarch64-apple-darwin x86_64-apple-darwin
-          mkdir -p /tmp/probe_rs/src
-          cat > /tmp/probe_rs/Cargo.toml <<'EOF'
+          New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP\probe_win\src" | Out-Null
+          Set-Content -Path "$env:RUNNER_TEMP\probe_win\Cargo.toml" -Value @'
           [package]
-          name = "probe_rs"
+          name = "probe_win"
           version = "0.1.0"
           edition = "2021"
           [lib]
-          crate-type = ["cdylib"]
-          EOF
-          echo 'pub extern "C" fn probe_ok() -> i32 { 42 }' > /tmp/probe_rs/src/lib.rs
-          export MACOSX_DEPLOYMENT_TARGET=11.0
-          export RUSTFLAGS="-C link-arg=-undefined -C link-arg=dynamic_lookup"
-          for T in aarch64-apple-darwin x86_64-apple-darwin; do
-            cargo build --manifest-path /tmp/probe_rs/Cargo.toml --release --target "$T"
-            file "/tmp/probe_rs/target/$T/release/libprobe_rs.dylib"
-          done
+          crate-type = ["cdylib", "rlib"]
+          '@
+          Set-Content -Path "$env:RUNNER_TEMP\probe_win\src\lib.rs" -Value @'
+          #[no_mangle]
+          pub extern "system" fn probe_win_ok() -> i32 { 42 }
+          #[test]
+          fn works() { assert_eq!(probe_win_ok(), 42); }
+          '@
+          cargo test --manifest-path "$env:RUNNER_TEMP\probe_win\Cargo.toml"
+          cargo build --manifest-path "$env:RUNNER_TEMP\probe_win\Cargo.toml"
+          Test-Path "$env:RUNNER_TEMP\probe_win\target\debug\probe_win.dll"
